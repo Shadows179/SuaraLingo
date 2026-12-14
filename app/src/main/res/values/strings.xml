@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">SuaraLingo</string>
     <string name="nav_translator">Penerjemah</string>
+    <string name="nav_camera">Kamera</string>
     <string name="nav_offline_packs">Paket Offline</string>
     <string name="nav_history">Riwayat</string>
 
@@ -11,11 +12,16 @@
     <string name="status_needs_download">Perlu Unduh</string>
 
     <string name="mic_idle_hint">Ketuk mikrofon untuk menerjemahkan suara secara instan</string>
+    <string name="mic_idle_continuous_hint">Mode Kontinu • Ketuk mikrofon untuk merekam tanpa jeda</string>
     <string name="mic_listening_hint">Sedang merekam suara… Ketuk lagi untuk berhenti</string>
+    <string name="mic_listening_continuous_hint">Merekam kontinu… Bicara terus, ketuk STOP bila selesai</string>
     <string name="mic_recording_badge">MEREKAM</string>
+    <string name="mic_recording_continuous_badge">KONTINU</string>
     <string name="mic_translating_badge">MENERJEMAHKAN</string>
     <string name="mic_start_cd">Mulai merekam suara</string>
     <string name="mic_stop_cd">Hentikan rekaman suara</string>
+    <string name="continuous_mode_label">Mode Kontinu</string>
+    <string name="continuous_mode_cd">Aktifkan atau matikan mode mendengarkan kontinu</string>
 
     <string name="swap_languages_cd">Tukar bahasa sumber dan tujuan</string>
     <string name="speak_source_cd">Putar audio teks asli</string>
@@ -68,4 +74,16 @@
     <string name="update_install_now">Pasang Pembaruan</string>
     <string name="update_grant_install_perm">Izinkan Instalasi Aplikasi</string>
     <string name="update_cancel_download">Batalkan Unduhan</string>
+
+    <string name="camera_screen_title">Terjemahan Kamera &amp; Foto</string>
+    <string name="camera_permission_title">Izin Kamera Diperlukan</string>
+    <string name="camera_permission_desc">SuaraLingo membutuhkan akses kamera untuk memindai tulisan pada menu, rambu, atau dokumen secara offline.</string>
+    <string name="camera_grant_button">Izinkan Kamera</string>
+    <string name="camera_pick_photo">Pilih Foto</string>
+    <string name="camera_capture_scan">Pindai &amp; Terjemahkan</string>
+    <string name="camera_retake">Pindai Ulang</string>
+    <string name="camera_torch_cd">Lampu kilat kamera</string>
+    <string name="camera_switch_cd">Ganti kamera depan/belakang</string>
+    <string name="camera_use_in_translator">Buka di Penerjemah</string>
+    <string name="camera_shortcut_cd">Pindai teks dari kamera atau foto</string>
 </resources>

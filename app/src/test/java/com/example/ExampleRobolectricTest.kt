@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.model.LanguageCatalog
 import com.example.data.repository.TranslationRepository
+import com.example.ocr.OcrScript
+import com.example.ocr.OcrTextRecognizer
 import com.example.updater.AppUpdateManager
 import com.example.updater.AppUpdateStatus
 import com.example.updater.AppVersionComparator
@@ -207,5 +209,39 @@ class ExampleRobolectricTest {
         val dlStatus = manager.downloadUpdate(release)
         assertTrue(dlStatus is AppUpdateStatus.Error)
         assertTrue((dlStatus as AppUpdateStatus.Error).message.contains("SHA-256"))
+    }
+
+    @Test
+    fun `ocr recognizer maps language codes to correct scripts`() {
+        assertEquals(OcrScript.LATIN, OcrTextRecognizer.scriptForLanguage("id"))
+        assertEquals(OcrScript.LATIN, OcrTextRecognizer.scriptForLanguage("en"))
+        assertEquals(OcrScript.JAPANESE, OcrTextRecognizer.scriptForLanguage("ja"))
+        assertEquals(OcrScript.KOREAN, OcrTextRecognizer.scriptForLanguage("ko"))
+        assertEquals(OcrScript.CHINESE, OcrTextRecognizer.scriptForLanguage("zh"))
+        assertEquals(OcrScript.DEVANAGARI, OcrTextRecognizer.scriptForLanguage("hi"))
+
+        assertTrue(OcrTextRecognizer.isOcrOptimizedForLanguage("ja"))
+        assertTrue(OcrTextRecognizer.isOcrOptimizedForLanguage("en"))
+        assertFalse(OcrTextRecognizer.isOcrOptimizedForLanguage("ar"))
+        assertFalse(OcrTextRecognizer.isOcrOptimizedForLanguage("th"))
+    }
+
+    @Test
+    fun `voice recognizer continuous mode enforces permission and resets cleanly on cancel`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            val manager = VoiceRecognizerManager(context, scope)
+            manager.startListening("id-ID", preferOffline = false, continuous = true)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(manager.state.value.isListening)
+            assertFalse(manager.state.value.isContinuousActive)
+            manager.cancelListening()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(manager.state.value.isContinuousActive)
+            manager.release()
+        } finally {
+            scope.cancel()
+        }
     }
 }

@@ -36,6 +36,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -112,6 +114,8 @@ fun TranslatorScreen(
     onSwapLanguages: () -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
+    onToggleContinuousMode: (Boolean) -> Unit,
+    onOpenCameraTranslate: () -> Unit,
     onToggleManualInput: () -> Unit,
     onManualTextChanged: (String) -> Unit,
     onSubmitManualTranslation: () -> Unit,
@@ -416,7 +420,10 @@ fun TranslatorScreen(
                     language = uiState.sourceLanguage,
                     sourceText = uiState.sourceText,
                     isListening = uiState.isListening,
+                    isContinuousMode = uiState.isContinuousMode,
                     isManualInputMode = uiState.isManualInputMode,
+                    onToggleContinuousMode = onToggleContinuousMode,
+                    onOpenCamera = onOpenCameraTranslate,
                     onToggleManualInput = onToggleManualInput,
                     onManualTextChanged = onManualTextChanged,
                     onSubmitManual = onSubmitManualTranslation,
@@ -455,6 +462,7 @@ fun TranslatorScreen(
                 isTranslating = uiState.isTranslating,
                 rmsLevel = uiState.rmsLevel,
                 elapsedSeconds = uiState.recordingElapsedSeconds,
+                isContinuousMode = uiState.isContinuousMode,
                 onClick = handleMicClick,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
@@ -902,7 +910,10 @@ private fun SourceTranscriptCard(
     language: SupportedLanguage,
     sourceText: String,
     isListening: Boolean,
+    isContinuousMode: Boolean,
     isManualInputMode: Boolean,
+    onToggleContinuousMode: (Boolean) -> Unit,
+    onOpenCamera: () -> Unit,
     onToggleManualInput: () -> Unit,
     onManualTextChanged: (String) -> Unit,
     onSubmitManual: () -> Unit,
@@ -947,7 +958,7 @@ private fun SourceTranscriptCard(
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                text = "MENDENGARKAN",
+                                text = if (isContinuousMode) "KONTINU" else "MENDENGARKAN",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = studioColors.recordingActive,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -957,19 +968,80 @@ private fun SourceTranscriptCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
+                    // Continuous listening toggle pill
+                    Surface(
+                        color = if (isContinuousMode) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isContinuousMode) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            }
+                        ),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .testTag("continuous_mode_toggle")
+                            .clickable { onToggleContinuousMode(!isContinuousMode) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AllInclusive,
+                                contentDescription = stringResource(R.string.continuous_mode_cd),
+                                tint = if (isContinuousMode) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Kontinu",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isContinuousMode) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isContinuousMode) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onOpenCamera,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("shortcut_camera_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = stringResource(R.string.camera_shortcut_cd),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    IconButton(
                         onClick = onToggleManualInput,
-                        modifier = Modifier.testTag("toggle_manual_input_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("toggle_manual_input_button")
                     ) {
                         Icon(
                             imageVector = if (isManualInputMode) Icons.Rounded.Mic else Icons.Rounded.Keyboard,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isManualInputMode) "Mode Suara" else stringResource(R.string.manual_input_toggle),
-                            style = MaterialTheme.typography.labelMedium
+                            contentDescription = if (isManualInputMode) "Mode Suara" else stringResource(R.string.manual_input_toggle),
+                            tint = if (isManualInputMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 

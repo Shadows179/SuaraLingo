@@ -19,6 +19,7 @@ data class TranslatorPreferences(
     val targetLangCode: String = TranslateLanguage.ENGLISH,
     val isOfflineMode: Boolean = false,
     val autoSpeak: Boolean = true,
+    val continuousListening: Boolean = false,
     val updateRepoSlug: String = DEFAULT_UPDATE_REPO,
     val autoUpdateCheck: Boolean = true,
     val lastUpdateCheckMs: Long = 0L
@@ -35,6 +36,7 @@ class UserPreferencesRepository(private val context: Context) {
         val TARGET_LANG = stringPreferencesKey("target_lang")
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak")
+        val CONTINUOUS_LISTENING = booleanPreferencesKey("continuous_listening")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val AUTO_UPDATE_CHECK = booleanPreferencesKey("auto_update_check")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -47,6 +49,7 @@ class UserPreferencesRepository(private val context: Context) {
             targetLangCode = prefs[Keys.TARGET_LANG] ?: TranslateLanguage.ENGLISH,
             isOfflineMode = prefs[Keys.OFFLINE_MODE] ?: false,
             autoSpeak = prefs[Keys.AUTO_SPEAK] ?: true,
+            continuousListening = prefs[Keys.CONTINUOUS_LISTENING] ?: false,
             updateRepoSlug = if (savedRepo.isNullOrBlank()) TranslatorPreferences.DEFAULT_UPDATE_REPO else savedRepo,
             autoUpdateCheck = prefs[Keys.AUTO_UPDATE_CHECK] ?: true,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L
@@ -74,6 +77,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setAutoSpeak(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_SPEAK] = enabled }
+    }
+
+    suspend fun setContinuousListening(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CONTINUOUS_LISTENING] = enabled }
     }
 
     suspend fun setUpdateRepo(repoSlug: String) {

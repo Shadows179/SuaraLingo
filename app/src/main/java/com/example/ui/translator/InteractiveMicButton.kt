@@ -84,7 +84,8 @@ fun InteractiveMicButton(
     rmsLevel: Float,
     elapsedSeconds: Int,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isContinuousMode: Boolean = false
 ) {
     val studioColors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
@@ -252,8 +253,15 @@ fun InteractiveMicButton(
                                 .clip(CircleShape)
                                 .background(studioColors.recordingActive)
                         )
+                        val recLabel = stringResource(
+                            if (isContinuousMode) {
+                                R.string.mic_recording_continuous_badge
+                            } else {
+                                R.string.mic_recording_badge
+                            }
+                        )
                         Text(
-                            text = "${stringResource(R.string.mic_recording_badge)} • ${formatTimer(elapsedSeconds)}",
+                            text = "$recLabel • ${formatTimer(elapsedSeconds)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeTextColor,
                             fontWeight = FontWeight.Bold
@@ -420,7 +428,12 @@ fun InteractiveMicButton(
 
         Text(
             text = stringResource(
-                if (isListening) R.string.mic_listening_hint else R.string.mic_idle_hint
+                when {
+                    isListening && isContinuousMode -> R.string.mic_listening_continuous_hint
+                    isListening -> R.string.mic_listening_hint
+                    isContinuousMode -> R.string.mic_idle_continuous_hint
+                    else -> R.string.mic_idle_hint
+                }
             ),
             style = MaterialTheme.typography.labelMedium,
             color = if (isListening) {

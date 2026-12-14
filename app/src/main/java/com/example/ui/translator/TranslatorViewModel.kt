@@ -1,6 +1,9 @@
 package com.example.ui.translator
 
 import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
@@ -10,13 +13,14 @@ import com.example.data.model.LanguageCatalog
 import com.example.data.model.SupportedLanguage
 import com.example.data.repository.OfflineModelMissingException
 import com.example.data.repository.TranslationRepository
-import android.content.Context
+import com.example.ocr.OcrTextRecognizer
 import com.example.updater.AppUpdateManager
 import com.example.updater.AppUpdateStatus
 import com.example.updater.AppVersionComparator
 import com.example.voice.ConnectivityObserver
 import com.example.voice.TextToSpeechManager
 import com.example.voice.VoiceRecognizerManager
+import com.google.mlkit.vision.text.TextRecognizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -38,6 +42,8 @@ data class TranslatorUiState(
     val isOfflineMode: Boolean = false,
     val isDeviceOnline: Boolean = true,
     val autoSpeak: Boolean = true,
+    val isContinuousMode: Boolean = false,
+    val isContinuousListeningActive: Boolean = false,
     val isManualInputMode: Boolean = false,
     val isListening: Boolean = false,
     val isSpeechDetected: Boolean = false,
@@ -58,7 +64,15 @@ data class TranslatorUiState(
     val autoUpdateCheck: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
     val updateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
-    val isUpdateBannerDismissed: Boolean = false
+    val isUpdateBannerDismissed: Boolean = false,
+    val ocrSourceText: String = "",
+    val ocrTranslatedText: String = "",
+    val ocrPreviewBitmap: Bitmap? = null,
+    val ocrLiveDetectedText: String = "",
+    val isOcrScanning: Boolean = false,
+    val isOcrTranslating: Boolean = false,
+    val ocrUsedOfflineEngine: Boolean = false,
+    val ocrErrorMessage: String? = null
 ) {
     val isCurrentPairOfflineReady: Boolean
         get() = downloadedModelCodes.contains(sourceLanguage.mlKitCode) &&
@@ -74,6 +88,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     private val ttsManager = TextToSpeechManager(application)
     private val connectivityObserver = ConnectivityObserver(application)
     private val appUpdateManager = AppUpdateManager(application)
+    private val ocrRecognizer = OcrTextRecognizer()
 
     private val _uiState = MutableStateFlow(TranslatorUiState())
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
@@ -85,6 +100,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var liveTranslateJob: Job? = null
+    private var ocrJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var autoCheckTriggered: Boolean = false
@@ -119,6 +135,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                         targetLanguage = tgtLang,
                         isOfflineMode = prefs.isOfflineMode,
                         autoSpeak = prefs.autoSpeak,
+                        isContinuousMode = prefs.continuousListening,
                         downloadedModelCodes = downloaded,
                         downloadingModelCodes = downloading,
                         isDeviceOnline = isOnline,
@@ -161,12 +178,13 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                     val updatedSource = if (voiceState.isListening && voiceState.partialText.isNotEmpty()) {
                         voiceState.partialText
                     } else if (voiceState.finalText != null) {
-                        voiceState.finalText
+                        voiceState.partialText.ifEmpty { voiceState.finalText }
                     } else {
                         current.sourceText
                     }
                     current.copy(
                         isListening = voiceState.isListening,
+                        isContinuousListeningActive = voiceState.isContinuousActive,
                         isSpeechDetected = voiceState.isSpeechDetected,
                         rmsLevel = voiceState.rmsLevel,
                         recordingElapsedSeconds = voiceState.elapsedSeconds,
@@ -188,17 +206,36 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                     scheduleLiveTranslation(partial, saveToHistory = false, speakAfter = false)
                 }
 
-                // Final result committed to history & spoken aloud if autoSpeak enabled
-                val final = voiceState.finalText?.trim()
-                if (!final.isNullOrEmpty()) {
+                // Continuous mode: save each completed utterance while keeping the continuous transcript running
+                val completedSegment = voiceState.completedSegmentText?.trim()
+                if (!completedSegment.isNullOrEmpty()) {
+                    voiceManager.consumeCompletedSegment()
+                    saveSegmentToHistory(completedSegment)
+                }
+
+                // Final result committed to history & spoken aloud if single-shot + autoSpeak enabled
+                val finalSegment = voiceState.finalText?.trim()
+                if (!finalSegment.isNullOrEmpty()) {
+                    val fullTranscript = voiceState.partialText.trim().ifEmpty { finalSegment }
+                    val isSingleShot = fullTranscript == finalSegment
                     lastTranslatedPartial = ""
                     voiceManager.consumeFinalText()
-                    scheduleLiveTranslation(
-                        text = final,
-                        saveToHistory = true,
-                        speakAfter = _uiState.value.autoSpeak,
-                        immediate = true
-                    )
+                    if (isSingleShot) {
+                        scheduleLiveTranslation(
+                            text = finalSegment,
+                            saveToHistory = true,
+                            speakAfter = _uiState.value.autoSpeak,
+                            immediate = true
+                        )
+                    } else {
+                        scheduleLiveTranslation(
+                            text = fullTranscript,
+                            saveToHistory = false,
+                            speakAfter = false,
+                            immediate = true
+                        )
+                        saveSegmentToHistory(finalSegment)
+                    }
                 }
             }
         }
@@ -220,7 +257,8 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         val useOfflineSpeech = state.isOfflineMode || !state.isDeviceOnline
         voiceManager.startListening(
             localeTag = state.sourceLanguage.localeTag,
-            preferOffline = useOfflineSpeech
+            preferOffline = useOfflineSpeech,
+            continuous = state.isContinuousMode
         )
     }
 
@@ -260,6 +298,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             prefsRepository.swapLanguages(lang.mlKitCode, newTarget.mlKitCode)
             retranslateCurrentIfPresent(sourceCode = lang.mlKitCode, targetCode = newTarget.mlKitCode)
+            retranslateOcrIfPresent(sourceCode = lang.mlKitCode, targetCode = newTarget.mlKitCode)
         }
     }
 
@@ -281,6 +320,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             prefsRepository.swapLanguages(newSource.mlKitCode, lang.mlKitCode)
             retranslateCurrentIfPresent(sourceCode = newSource.mlKitCode, targetCode = lang.mlKitCode)
+            retranslateOcrIfPresent(sourceCode = newSource.mlKitCode, targetCode = lang.mlKitCode)
         }
     }
 
@@ -328,6 +368,15 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     fun toggleAutoSpeak(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepository.setAutoSpeak(enabled)
+        }
+    }
+
+    fun toggleContinuousMode(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setContinuousListening(enabled)
+            if (!enabled && _uiState.value.isContinuousListeningActive) {
+                voiceManager.stopListening()
+            }
         }
     }
 
@@ -666,11 +715,298 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun saveSegmentToHistory(segmentText: String) {
+        val trimmed = segmentText.trim().take(TranslationRepository.MAX_TRANSLATE_CHARS)
+        if (trimmed.isEmpty()) return
+        val snapshot = _uiState.value
+        val srcCode = snapshot.sourceLanguage.mlKitCode
+        val tgtCode = snapshot.targetLanguage.mlKitCode
+        val useOffline = snapshot.isOfflineMode || !snapshot.isDeviceOnline
+        viewModelScope.launch {
+            val result = translationRepository.translateText(
+                text = trimmed,
+                sourceCode = srcCode,
+                targetCode = tgtCode,
+                isOfflineMode = useOffline
+            )
+            result.onSuccess { outcome ->
+                if (outcome.translatedText.isNotBlank()) {
+                    val savedId = translationRepository.saveHistory(
+                        sourceLangCode = srcCode,
+                        targetLangCode = tgtCode,
+                        sourceText = trimmed,
+                        translatedText = outcome.translatedText,
+                        isOfflineTranslation = outcome.usedOfflineModel
+                    )
+                    _uiState.update { it.copy(lastSavedRecordId = savedId) }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+        }
+    }
+
+    fun getOcrTextRecognizer(sourceLangCode: String): TextRecognizer {
+        return ocrRecognizer.getRecognizerForLanguage(sourceLangCode)
+    }
+
+    fun updateLiveOcrDetectedText(text: String) {
+        val bounded = text.trim().take(160)
+        if (_uiState.value.ocrLiveDetectedText != bounded) {
+            _uiState.update { it.copy(ocrLiveDetectedText = bounded) }
+        }
+    }
+
+    fun scanAndTranslateBitmap(bitmap: Bitmap, rotationDegrees: Int = 0) {
+        val snapshot = _uiState.value
+        val srcCode = snapshot.sourceLanguage.mlKitCode
+        val tgtCode = snapshot.targetLanguage.mlKitCode
+        val useOffline = snapshot.isOfflineMode || !snapshot.isDeviceOnline
+
+        ocrJob?.cancel()
+        ocrJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isOcrScanning = true,
+                    ocrErrorMessage = null,
+                    ocrPreviewBitmap = bitmap
+                )
+            }
+            val ocrResult = ocrRecognizer.recognizeFromBitmap(bitmap, srcCode, rotationDegrees)
+            ocrResult.onSuccess { recognized ->
+                if (recognized.extractedText.isBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isOcrScanning = false,
+                            ocrSourceText = "",
+                            ocrTranslatedText = "",
+                            ocrErrorMessage = "Tidak ada teks terbaca pada gambar. Dekatkan kamera atau pilih area dengan pencahayaan cukup."
+                        )
+                    }
+                    return@onSuccess
+                }
+                _uiState.update {
+                    it.copy(
+                        isOcrScanning = false,
+                        ocrSourceText = recognized.extractedText
+                    )
+                }
+                translateOcrTextInternal(
+                    text = recognized.extractedText,
+                    sourceCode = srcCode,
+                    targetCode = tgtCode,
+                    useOffline = useOffline,
+                    saveToHistory = true
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(
+                        isOcrScanning = false,
+                        ocrErrorMessage = "Gagal memindai teks: ${err.localizedMessage ?: "Coba lagi"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun scanAndTranslatePhotoUri(uri: Uri) {
+        val snapshot = _uiState.value
+        val srcCode = snapshot.sourceLanguage.mlKitCode
+        val tgtCode = snapshot.targetLanguage.mlKitCode
+        val useOffline = snapshot.isOfflineMode || !snapshot.isDeviceOnline
+
+        ocrJob?.cancel()
+        ocrJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isOcrScanning = true,
+                    ocrErrorMessage = null
+                )
+            }
+            val ocrResult = ocrRecognizer.recognizeFromUri(getApplication(), uri, srcCode)
+            ocrResult.onSuccess { recognized ->
+                if (recognized.extractedText.isBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isOcrScanning = false,
+                            ocrPreviewBitmap = recognized.previewBitmap,
+                            ocrSourceText = "",
+                            ocrTranslatedText = "",
+                            ocrErrorMessage = "Tidak ada teks terdeteksi di foto tersebut."
+                        )
+                    }
+                    return@onSuccess
+                }
+                _uiState.update {
+                    it.copy(
+                        isOcrScanning = false,
+                        ocrPreviewBitmap = recognized.previewBitmap,
+                        ocrSourceText = recognized.extractedText
+                    )
+                }
+                translateOcrTextInternal(
+                    text = recognized.extractedText,
+                    sourceCode = srcCode,
+                    targetCode = tgtCode,
+                    useOffline = useOffline,
+                    saveToHistory = true
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(
+                        isOcrScanning = false,
+                        ocrErrorMessage = "Gagal membaca foto: ${err.localizedMessage ?: "Coba pilih foto lain"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun onOcrSourceTextChanged(text: String) {
+        val bounded = text.take(TranslationRepository.MAX_TRANSLATE_CHARS)
+        _uiState.update { it.copy(ocrSourceText = bounded, ocrErrorMessage = null) }
+        if (bounded.isBlank()) {
+            ocrJob?.cancel()
+            _uiState.update { it.copy(ocrTranslatedText = "", isOcrTranslating = false) }
+            return
+        }
+        val snapshot = _uiState.value
+        ocrJob?.cancel()
+        ocrJob = viewModelScope.launch {
+            delay(200L)
+            translateOcrTextInternal(
+                text = bounded,
+                sourceCode = snapshot.sourceLanguage.mlKitCode,
+                targetCode = snapshot.targetLanguage.mlKitCode,
+                useOffline = snapshot.isOfflineMode || !snapshot.isDeviceOnline,
+                saveToHistory = false
+            )
+        }
+    }
+
+    fun speakOcrTranslation() {
+        val state = _uiState.value
+        if (state.ocrTranslatedText.isNotBlank()) {
+            if (state.isSpeakingTts) {
+                ttsManager.stop()
+            } else {
+                ttsManager.speak(state.ocrTranslatedText, state.targetLanguage.localeTag)
+            }
+        }
+    }
+
+    fun clearOcrResult() {
+        ocrJob?.cancel()
+        _uiState.update {
+            it.copy(
+                ocrSourceText = "",
+                ocrTranslatedText = "",
+                ocrPreviewBitmap = null,
+                ocrErrorMessage = null,
+                isOcrScanning = false,
+                isOcrTranslating = false
+            )
+        }
+    }
+
+    fun dismissOcrError() {
+        _uiState.update { it.copy(ocrErrorMessage = null) }
+    }
+
+    fun applyOcrToMainTranslator() {
+        val snapshot = _uiState.value
+        if (snapshot.ocrSourceText.isBlank()) return
+        _uiState.update {
+            it.copy(
+                sourceText = snapshot.ocrSourceText,
+                translatedText = snapshot.ocrTranslatedText,
+                lastTranslationUsedOffline = snapshot.ocrUsedOfflineEngine,
+                isManualInputMode = false
+            )
+        }
+    }
+
+    private fun retranslateOcrIfPresent(sourceCode: String, targetCode: String) {
+        val currentOcr = _uiState.value.ocrSourceText.trim()
+        if (currentOcr.isNotEmpty()) {
+            ocrJob?.cancel()
+            ocrJob = viewModelScope.launch {
+                val snapshot = _uiState.value
+                translateOcrTextInternal(
+                    text = currentOcr,
+                    sourceCode = sourceCode,
+                    targetCode = targetCode,
+                    useOffline = snapshot.isOfflineMode || !snapshot.isDeviceOnline,
+                    saveToHistory = false
+                )
+            }
+        }
+    }
+
+    private suspend fun translateOcrTextInternal(
+        text: String,
+        sourceCode: String,
+        targetCode: String,
+        useOffline: Boolean,
+        saveToHistory: Boolean
+    ) {
+        _uiState.update { it.copy(isOcrTranslating = true, ocrErrorMessage = null) }
+        val result = translationRepository.translateText(
+            text = text,
+            sourceCode = sourceCode,
+            targetCode = targetCode,
+            isOfflineMode = useOffline
+        )
+        result.onSuccess { outcome ->
+            if (saveToHistory && outcome.translatedText.isNotBlank()) {
+                val savedId = translationRepository.saveHistory(
+                    sourceLangCode = sourceCode,
+                    targetLangCode = targetCode,
+                    sourceText = text,
+                    translatedText = outcome.translatedText,
+                    isOfflineTranslation = outcome.usedOfflineModel
+                )
+                _uiState.update { it.copy(lastSavedRecordId = savedId) }
+            }
+            _uiState.update {
+                it.copy(
+                    ocrTranslatedText = outcome.translatedText,
+                    isOcrTranslating = false,
+                    ocrUsedOfflineEngine = outcome.usedOfflineModel,
+                    missingOfflineCodes = emptyList()
+                )
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            if (err is OfflineModelMissingException) {
+                _uiState.update {
+                    it.copy(
+                        isOcrTranslating = false,
+                        missingOfflineCodes = err.missingLanguageCodes,
+                        ocrErrorMessage = "Paket bahasa offline belum diunduh. Unduh di tab Paket Offline atau tombol di atas."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isOcrTranslating = false,
+                        ocrErrorMessage = "Gagal menerjemahkan teks foto: ${err.localizedMessage ?: "Coba lagi"}"
+                    )
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        liveTranslateJob?.cancel()
+        ocrJob?.cancel()
         updateCheckJob?.cancel()
         updateDownloadJob?.cancel()
         appUpdateManager.cancelActiveDownload()
+        ocrRecognizer.close()
         voiceManager.release()
         ttsManager.release()
         connectivityObserver.release()
