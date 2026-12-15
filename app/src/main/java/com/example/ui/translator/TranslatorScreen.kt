@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -134,6 +135,8 @@ fun TranslatorScreen(
     onDismissUpdateBanner: () -> Unit,
     canInstallApk: () -> Boolean,
     onOpenInstallPermissionSettings: (Context) -> Unit,
+    onOpenAppDetailsSettings: (Context) -> Unit,
+    onExportUpdateApk: (String, Uri, (Boolean) -> Unit) -> Unit,
     onInstallApk: (Context, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -498,7 +501,10 @@ fun TranslatorScreen(
             onDownloadUpdate = onDownloadAppUpdate,
             onCancelDownload = onCancelAppUpdateDownload,
             onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+            onOpenAppDetailsSettings = onOpenAppDetailsSettings,
+            onExportUpdateApk = onExportUpdateApk,
             onInstallApk = onInstallApk,
+            onShowSnackbar = onShowSnackbar,
             onDismiss = { showUpdateSheet = false }
         )
     }
@@ -690,9 +696,22 @@ private fun InlineAppUpdateBanner(
     onDismiss: () -> Unit
 ) {
     val studioColors = LocalStudioColors.current
+    val hasConflict = status is AppUpdateStatus.ReadyToInstall &&
+        (status.signatureMismatch || status.isVersionDowngrade)
     Surface(
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        color = if (hasConflict) {
+            studioColors.warning.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (hasConflict) {
+                studioColors.warning.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            }
+        ),
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
@@ -707,7 +726,7 @@ private fun InlineAppUpdateBanner(
                 Icon(
                     imageVector = Icons.Rounded.NewReleases,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = if (hasConflict) studioColors.warning else MaterialTheme.colorScheme.primary
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     when (status) {
@@ -732,11 +751,30 @@ private fun InlineAppUpdateBanner(
                             )
                         }
                         is AppUpdateStatus.ReadyToInstall -> {
-                            Text(
-                                text = "${status.release.tagName} siap dipasang",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = studioColors.offlineReady
-                            )
+                            if (status.signatureMismatch) {
+                                Text(
+                                    text = "${status.release.tagName} perlu instalasi ulang",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = studioColors.warning
+                                )
+                                Text(
+                                    text = "Tanda tangan APK berbeda dari versi terpasang.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (status.isVersionDowngrade) {
+                                Text(
+                                    text = "${status.release.tagName} berversi lebih rendah",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = studioColors.warning
+                                )
+                            } else {
+                                Text(
+                                    text = "${status.release.tagName} siap dipasang",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = studioColors.offlineReady
+                                )
+                            }
                         }
                         else -> Unit
                     }
@@ -748,8 +786,14 @@ private fun InlineAppUpdateBanner(
                         }
                     }
                     is AppUpdateStatus.ReadyToInstall -> {
-                        Button(onClick = { onInstall(status.apkFilePath) }) {
-                            Text("Pasang")
+                        if (hasConflict) {
+                            FilledTonalButton(onClick = onOpenDetails) {
+                                Text("Solusi")
+                            }
+                        } else {
+                            Button(onClick = { onInstall(status.apkFilePath) }) {
+                                Text("Pasang")
+                            }
                         }
                     }
                     else -> Unit

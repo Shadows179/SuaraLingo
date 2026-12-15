@@ -235,6 +235,8 @@ fun SuaraLingoApp(
                             onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                             canInstallApk = viewModel::canInstallApk,
                             onOpenInstallPermissionSettings = viewModel::openInstallPermissionSettings,
+                            onOpenAppDetailsSettings = viewModel::openAppDetailsSettings,
+                            onExportUpdateApk = viewModel::exportUpdateApkToUri,
                             onInstallApk = viewModel::launchApkInstaller
                         )
                     }

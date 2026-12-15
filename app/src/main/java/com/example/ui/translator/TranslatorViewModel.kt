@@ -715,6 +715,23 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun openAppDetailsSettings(context: Context) {
+        runCatching {
+            context.startActivity(appUpdateManager.createAppDetailsSettingsIntent())
+        }.onFailure {
+            _uiState.update {
+                it.copy(errorMessage = "Tidak dapat membuka info aplikasi di Pengaturan Android.")
+            }
+        }
+    }
+
+    fun exportUpdateApkToUri(apkFilePath: String, destinationUri: Uri, onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val saved = appUpdateManager.copyApkToUri(apkFilePath, destinationUri)
+            onComplete(saved)
+        }
+    }
+
     private fun saveSegmentToHistory(segmentText: String) {
         val trimmed = segmentText.trim().take(TranslationRepository.MAX_TRANSLATE_CHARS)
         if (trimmed.isEmpty()) return

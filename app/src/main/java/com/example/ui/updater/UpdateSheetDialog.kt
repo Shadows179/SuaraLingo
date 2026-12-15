@@ -1,6 +1,9 @@
 package com.example.ui.updater
 
 import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,14 +21,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,7 +88,10 @@ fun UpdateSheetDialog(
     onDownloadUpdate: () -> Unit,
     onCancelDownload: () -> Unit,
     onOpenInstallPermissionSettings: (Context) -> Unit,
+    onOpenAppDetailsSettings: (Context) -> Unit,
+    onExportUpdateApk: (String, Uri, (Boolean) -> Unit) -> Unit,
     onInstallApk: (Context, String) -> Unit,
+    onShowSnackbar: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -90,6 +99,21 @@ fun UpdateSheetDialog(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var repoInput by rememberSaveable(updateRepoSlug) { mutableStateOf(updateRepoSlug) }
     var hasInstallPermission by remember { mutableStateOf(canInstallApk()) }
+    var savedApkSuccess by remember { mutableStateOf(false) }
+
+    val apkSavedMsg = stringResource(R.string.update_apk_saved_snackbar)
+    val apkSaveFailedMsg = stringResource(R.string.update_apk_save_failed_snackbar)
+    val exportApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+    ) { uri ->
+        val ready = updateStatus as? AppUpdateStatus.ReadyToInstall ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            onExportUpdateApk(ready.apkFilePath, uri) { success ->
+                savedApkSuccess = success
+                onShowSnackbar(if (success) apkSavedMsg else apkSaveFailedMsg)
+            }
+        }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasInstallPermission = canInstallApk()
@@ -329,6 +353,13 @@ fun UpdateSheetDialog(
                     ReadyToInstallCard(
                         status = updateStatus,
                         hasInstallPermission = hasInstallPermission,
+                        savedApkSuccess = savedApkSuccess,
+                        onSaveApk = {
+                            val defaultName = updateStatus.release.apkFileName
+                                .ifBlank { "SuaraLingo-${updateStatus.release.tagName}.apk" }
+                            exportApkLauncher.launch(defaultName)
+                        },
+                        onOpenAppInfoSettings = { onOpenAppDetailsSettings(context) },
                         onOpenPermissionSettings = { onOpenInstallPermissionSettings(context) },
                         onInstall = { onInstallApk(context, updateStatus.apkFilePath) }
                     )
@@ -541,13 +572,28 @@ private fun DownloadingUpdateCard(
 private fun ReadyToInstallCard(
     status: AppUpdateStatus.ReadyToInstall,
     hasInstallPermission: Boolean,
+    savedApkSuccess: Boolean,
+    onSaveApk: () -> Unit,
+    onOpenAppInfoSettings: () -> Unit,
     onOpenPermissionSettings: () -> Unit,
     onInstall: () -> Unit
 ) {
     val studioColors = LocalStudioColors.current
+    val hasConflict = status.signatureMismatch || status.isVersionDowngrade
+    val containerColor = if (hasConflict) {
+        studioColors.warning.copy(alpha = 0.14f)
+    } else {
+        studioColors.offlineReady.copy(alpha = 0.14f)
+    }
+    val borderColor = if (hasConflict) {
+        studioColors.warning.copy(alpha = 0.5f)
+    } else {
+        studioColors.offlineReady.copy(alpha = 0.45f)
+    }
+
     Surface(
-        color = studioColors.offlineReady.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, studioColors.offlineReady.copy(alpha = 0.45f)),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -560,13 +606,17 @@ private fun ReadyToInstallCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.InstallMobile,
+                    imageVector = if (hasConflict) Icons.Rounded.WarningAmber else Icons.Rounded.InstallMobile,
                     contentDescription = null,
-                    tint = studioColors.offlineReady
+                    tint = if (hasConflict) studioColors.warning else studioColors.offlineReady
                 )
                 Column {
                     Text(
-                        text = "${status.release.tagName} Siap Dipasang",
+                        text = if (hasConflict) {
+                            "${status.release.tagName} Perlu Instalasi Ulang"
+                        } else {
+                            "${status.release.tagName} Siap Dipasang"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -591,7 +641,106 @@ private fun ReadyToInstallCard(
                 }
             }
 
-            if (!hasInstallPermission) {
+            if (status.signatureMismatch) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Kunci tanda tangan APK berbeda dari versi yang terpasang (konflik paket).",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Android akan menolak pembaruan langsung jika kunci rilis berubah. Langkah cepat:\n1. Simpan APK ke folder Unduhan agar file tidak hilang.\n2. Hapus (Uninstall) versi lama di Info Aplikasi.\n3. Buka File/Unduhan dan pasang APK yang baru disimpan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (savedApkSuccess) {
+                    Text(
+                        text = "APK sudah disimpan ke penyimpanan. Silakan uninstall versi lama lalu pasang dari folder Unduhan.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = studioColors.offlineReady
+                    )
+                }
+
+                Button(
+                    onClick = onSaveApk,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_downloaded_apk_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SaveAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.update_save_apk))
+                }
+
+                FilledTonalButton(
+                    onClick = onOpenAppInfoSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_app_info_uninstall_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.update_open_app_info))
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (!hasInstallPermission) onOpenPermissionSettings() else onInstall()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("install_downloaded_apk_button")
+                ) {
+                    Text(stringResource(R.string.update_try_install_anyway))
+                }
+            } else if (status.isVersionDowngrade) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Nomor build APK ini lebih rendah dari versi yang sedang terpasang. Android menolak downgrade langsung tanpa menghapus aplikasi lama terlebih dahulu.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Button(
+                    onClick = onSaveApk,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_downloaded_apk_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SaveAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.update_save_apk))
+                }
+            } else if (!hasInstallPermission) {
                 Surface(
                     color = studioColors.warning.copy(alpha = 0.14f),
                     shape = MaterialTheme.shapes.small,

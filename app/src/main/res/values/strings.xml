@@ -74,6 +74,11 @@
     <string name="update_install_now">Pasang Pembaruan</string>
     <string name="update_grant_install_perm">Izinkan Instalasi Aplikasi</string>
     <string name="update_cancel_download">Batalkan Unduhan</string>
+    <string name="update_save_apk">Simpan APK ke Penyimpanan</string>
+    <string name="update_open_app_info">Buka Info Aplikasi (Uninstall)</string>
+    <string name="update_try_install_anyway">Tetap Coba Pasang</string>
+    <string name="update_apk_saved_snackbar">APK pembaruan berhasil disimpan</string>
+    <string name="update_apk_save_failed_snackbar">Gagal menyimpan APK pembaruan</string>
 
     <string name="camera_screen_title">Terjemahan Kamera &amp; Foto</string>
     <string name="camera_permission_title">Izin Kamera Diperlukan</string>

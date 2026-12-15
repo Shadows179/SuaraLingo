@@ -74,24 +74,34 @@ jobs:
         with:
           path: debug.keystore
           key: suaralingo-debug-keystore-v1
+          restore-keys: |
+            suaralingo-debug-keystore-
 
       - name: Prepare signing keystore
         id: signing
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [[ -n "${RELEASE_KEYSTORE_BASE64}" && -n "${STORE_PASSWORD}" && -n "${KEY_PASSWORD}" ]]; then
             echo "${RELEASE_KEYSTORE_BASE64}" | base64 -d > my-upload-key.jks
+            echo "signing_source=release_secret" >> "$GITHUB_OUTPUT"
             echo "build_type=Release" >> "$GITHUB_OUTPUT"
             echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
             echo "apk_glob=app/build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
           else
-            if [[ -f "debug.keystore.base64" ]]; then
+            if [[ -n "${DEBUG_KEYSTORE_BASE64}" ]]; then
+              echo "${DEBUG_KEYSTORE_BASE64}" | base64 -d > debug.keystore
+              echo "signing_source=debug_secret" >> "$GITHUB_OUTPUT"
+            elif [[ -f "debug.keystore.base64" ]]; then
               base64 -d debug.keystore.base64 > debug.keystore
-            elif [[ ! -f "debug.keystore" ]]; then
+              echo "signing_source=repo_debug_base64" >> "$GITHUB_OUTPUT"
+            elif [[ -f "debug.keystore" ]]; then
+              echo "signing_source=github_cache" >> "$GITHUB_OUTPUT"
+            else
               keytool -genkeypair -noprompt \
                 -keystore debug.keystore \
                 -storepass android \
@@ -101,6 +111,7 @@ jobs:
                 -keysize 2048 \
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
+              echo "signing_source=ephemeral_generated" >> "$GITHUB_OUTPUT"
             fi
             echo "build_type=Debug" >> "$GITHUB_OUTPUT"
             echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
@@ -134,8 +145,29 @@ jobs:
           OUT_APK="release-output/SuaraLingo-${{ steps.version.outputs.tag_name }}.apk"
           cp "$SRC_APK" "$OUT_APK"
           SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "${SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -n 1 || true)
+          CERT_SHA256=""
+          if [[ -n "$APKSIGNER" && -x "$APKSIGNER" ]]; then
+            CERT_SHA256=$("$APKSIGNER" verify --print-certs "$OUT_APK" 2>/dev/null | grep -i "SHA-256 digest:" | head -n 1 | awk '{print $NF}' || true)
+          fi
+          if [[ -z "$CERT_SHA256" ]]; then
+            CERT_SHA256=$(keytool -printcert -jarfile "$OUT_APK" 2>/dev/null | grep -i "SHA256:" | head -n 1 | awk '{print $NF}' | tr -d ':' | tr '[:upper:]' '[:lower:]' || true)
+          fi
+          CERT_SHA256="${CERT_SHA256:-unknown}"
+
+          SIGNING_NOTE=""
+          if [[ "${{ steps.signing.outputs.signing_source }}" == "ephemeral_generated" ]]; then
+            SIGNING_NOTE="⚠️ **Peringatan Keystore Sementara:** Cache keystore lama tidak ditemukan (kedaluwarsa >7 hari atau baru). Tambahkan GitHub Secret \`DEBUG_KEYSTORE_BASE64\` (atau \`RELEASE_KEYSTORE_BASE64\`) agar pembaruan APK berikutnya tidak bentrok tanda tangan."
+            echo "### ⚠️ Ephemeral Keystore Warning" >> "$GITHUB_STEP_SUMMARY"
+            echo "No \`RELEASE_KEYSTORE_BASE64\`, \`DEBUG_KEYSTORE_BASE64\`, \`debug.keystore.base64\`, or valid cached \`debug.keystore\` was found. GitHub Actions caches expire after 7 days of inactivity, which causes \`INSTALL_FAILED_UPDATE_INCOMPATIBLE\` on Android updates. Add \`DEBUG_KEYSTORE_BASE64\` or \`RELEASE_KEYSTORE_BASE64\` in **Repository Settings -> Secrets and variables -> Actions**." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           echo "apk_path=${OUT_APK}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "signing_note=${SIGNING_NOTE}" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow APK artifact
         uses: actions/upload-artifact@v4
@@ -156,7 +188,9 @@ jobs:
 
             - **Versi:** `${{ steps.version.outputs.version_name }}` (build `${{ steps.version.outputs.version_code }}`)
             - **Status:** Pre-release (pengembangan aktif)
-            - **SHA-256:** `${{ steps.artifact.outputs.sha256 }}`
+            - **SHA-256 APK:** `${{ steps.artifact.outputs.sha256 }}`
+            - **Signing Cert SHA-256:** `${{ steps.artifact.outputs.cert_sha256 }}` (`${{ steps.signing.outputs.signing_source }}`)
             - **Commit:** `${{ github.sha }}`
+            ${{ steps.artifact.outputs.signing_note }}
           files: |
             ${{ steps.artifact.outputs.apk_path }}

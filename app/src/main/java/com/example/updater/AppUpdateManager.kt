@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +62,9 @@ sealed interface AppUpdateStatus {
     data class ReadyToInstall(
         val release: ReleaseInfo,
         val apkFilePath: String,
-        val sha256Verified: Boolean
+        val sha256Verified: Boolean,
+        val signatureMismatch: Boolean = false,
+        val isVersionDowngrade: Boolean = false
     ) : AppUpdateStatus
     data class Error(val message: String) : AppUpdateStatus
 }
@@ -93,6 +96,20 @@ class AppUpdateManager(
                     chain.proceed(chain.request())
                 }
                 .build()
+        }
+
+        internal fun sha256Hex(bytes: ByteArray): String {
+            return MessageDigest.getInstance("SHA-256")
+                .digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun hasCertificateConflict(
+            installedCerts: Set<String>,
+            archiveCerts: Set<String>
+        ): Boolean {
+            if (installedCerts.isEmpty() || archiveCerts.isEmpty()) return false
+            return installedCerts.intersect(archiveCerts).isEmpty()
         }
     }
 
@@ -340,7 +357,8 @@ class AppUpdateManager(
                 return@withContext err
             }
 
-            if (!isValidTargetApk(partFile)) {
+            val inspection = inspectTargetApk(partFile)
+            if (!inspection.isValidPackage) {
                 partFile.delete()
                 val err = AppUpdateStatus.Error(
                     "File yang diunduh bukan paket pembaruan valid untuk ${appContext.packageName}."
@@ -357,7 +375,9 @@ class AppUpdateManager(
             val ready = AppUpdateStatus.ReadyToInstall(
                 release = release,
                 apkFilePath = finalFile.absolutePath,
-                sha256Verified = expectedSha != null
+                sha256Verified = expectedSha != null,
+                signatureMismatch = inspection.signatureMismatch,
+                isVersionDowngrade = inspection.isVersionDowngrade
             )
             _status.value = ready
             ready
@@ -424,18 +444,114 @@ class AppUpdateManager(
         }
     }
 
-    private fun isValidTargetApk(file: File): Boolean {
+    fun createAppDetailsSettingsIntent(): Intent {
+        return Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${appContext.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    suspend fun copyApkToUri(apkFilePath: String, destinationUri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val updatesDir = File(appContext.cacheDir, UPDATES_SUBDIR)
+        val apkFile = File(apkFilePath)
+        if (!apkFile.exists()) return@withContext false
+        if (!apkFile.canonicalPath.startsWith(updatesDir.canonicalPath + File.separator)) {
+            return@withContext false
+        }
+        runCatching {
+            appContext.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                apkFile.inputStream().use { input ->
+                    input.copyTo(output)
+                }
+                output.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    private data class ApkInspectionResult(
+        val isValidPackage: Boolean,
+        val signatureMismatch: Boolean,
+        val isVersionDowngrade: Boolean
+    )
+
+    private fun inspectTargetApk(file: File): ApkInspectionResult {
         val pm = appContext.packageManager
-        val info: PackageInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val signingFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo: PackageInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(
                 file.absolutePath,
-                PackageManager.PackageInfoFlags.of(0L)
+                PackageManager.PackageInfoFlags.of(signingFlag.toLong())
             )
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(file.absolutePath, 0)
+            pm.getPackageArchiveInfo(file.absolutePath, signingFlag)
         }
-        return info != null && info.packageName == appContext.packageName
+
+        if (archiveInfo == null || archiveInfo.packageName != appContext.packageName) {
+            return ApkInspectionResult(
+                isValidPackage = false,
+                signatureMismatch = false,
+                isVersionDowngrade = false
+            )
+        }
+
+        val installedInfo: PackageInfo? = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.PackageInfoFlags.of(signingFlag.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(appContext.packageName, signingFlag)
+            }
+        }.getOrNull()
+
+        val isDowngrade = if (installedInfo != null) {
+            PackageInfoCompat.getLongVersionCode(archiveInfo) <
+                PackageInfoCompat.getLongVersionCode(installedInfo)
+        } else {
+            false
+        }
+
+        val installedCerts = extractCertSha256Set(installedInfo)
+        val archiveCerts = extractCertSha256Set(archiveInfo)
+        val sigMismatch = hasCertificateConflict(installedCerts, archiveCerts)
+
+        return ApkInspectionResult(
+            isValidPackage = true,
+            signatureMismatch = sigMismatch,
+            isVersionDowngrade = isDowngrade
+        )
+    }
+
+    private fun extractCertSha256Set(packageInfo: PackageInfo?): Set<String> {
+        if (packageInfo == null) return emptySet()
+        val rawSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.signingInfo?.let { info ->
+                if (info.hasMultipleSigners()) {
+                    info.apkContentsSigners
+                } else {
+                    info.signingCertificateHistory
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.signatures
+        } ?: return emptySet()
+
+        return rawSignatures
+            .mapNotNull { sig ->
+                runCatching { sha256Hex(sig.toByteArray()) }.getOrNull()
+            }
+            .toSet()
     }
 
     private data class ParsedAsset(

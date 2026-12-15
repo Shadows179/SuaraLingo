@@ -3,6 +3,7 @@ package com.example
 import com.example.data.model.LanguageCatalog
 import com.example.ocr.OcrScript
 import com.example.ocr.OcrTextRecognizer
+import com.example.updater.AppUpdateManager
 import com.example.updater.AppVersionComparator
 import org.junit.Assert.*
 import org.junit.Test
@@ -42,5 +43,16 @@ class ExampleUnitTest {
     assertTrue(AppVersionComparator.isRemoteVersionNewer("0.1-build9", "v0.1-build10"))
     assertFalse(AppVersionComparator.isRemoteVersionNewer("0.1-build10", "v0.1-build10"))
     assertTrue(AppVersionComparator.isRemoteVersionNewer("0.1-build10", "v0.1.0"))
+  }
+
+  @Test
+  fun appUpdateManager_detectsSigningCertificateConflictAccurately() {
+    val certA = AppUpdateManager.sha256Hex("debug-keystore-a".toByteArray())
+    val certB = AppUpdateManager.sha256Hex("debug-keystore-b".toByteArray())
+    assertEquals(64, certA.length)
+    assertFalse(AppUpdateManager.hasCertificateConflict(setOf(certA), setOf(certA)))
+    assertTrue(AppUpdateManager.hasCertificateConflict(setOf(certA), setOf(certB)))
+    assertFalse(AppUpdateManager.hasCertificateConflict(emptySet(), setOf(certB)))
+    assertFalse(AppUpdateManager.hasCertificateConflict(setOf(certA), emptySet()))
   }
 }
